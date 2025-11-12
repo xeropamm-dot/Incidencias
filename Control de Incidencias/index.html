@@ -1,0 +1,1802 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gestión de Incidencias Diarias</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;700&display=swap" rel="stylesheet">
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    
+    <style>
+        body { font-family: 'Inter', sans-serif; background-color: #f3f4f6; }
+        .fade-in { animation: fadeIn 0.3s ease-in-out; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+
+        /* Estilos de Pestañas Móviles */
+        .tab-content { display: none; }
+        .tab-content.active { display: block; }
+        
+        /* Ocultar pestañas en escritorio (md y superior) */
+        @media (min-width: 768px) {
+            .mobile-tabs { display: none !important; }
+            .tab-content { display: block !important; } /* Siempre mostrar contenido en escritorio */
+            #main-app main, #helpdesk-app main {
+                height: auto !important; /* Ajustar altura en escritorio */
+            }
+        }
+        
+        /* Ajustes para móvil */
+        @media (max-width: 767px) {
+            #main-app main, #helpdesk-app main {
+                /* Altura = 100% de la vista - altura del header - altura de las pestañas */
+                height: calc(100vh - 65px - 49px); 
+            }
+            .form-section {
+                /* Asegurar que el formulario no sea más alto que la pantalla */
+                max-height: calc(100vh - 65px - 49px);
+                overflow-y: auto;
+            }
+            .content-section {
+                 /* Asegurar que la bitácora no sea más alta que la pantalla */
+                max-height: calc(100vh - 65px - 49px);
+            }
+        }
+
+
+        /* Estilos de Impresión */
+        @media print {
+            body > header, 
+            main > section:first-child, 
+            #printButton, 
+            .print-hide, 
+            #user-id-display, 
+            .print-legend-hide,
+            #login-overlay,
+            #role-dashboard-overlay, /* Ocultar dashboard de roles al imprimir */
+            #editModal,
+            #chartsModal,
+            #adminModal,
+            #helpdesk-app, /* Ocultar app de helpdesk al imprimir */
+            .mobile-tabs /* Ocultar pestañas de móvil al imprimir */
+             {
+                display: none !important;
+            }
+            main { display: block !important; overflow: visible !important; max-width: 100% !important; padding: 0 !important; }
+            main > section:last-child { width: 100% !important; overflow: visible !important; height: auto !important; padding: 0 1rem !important; }
+            #incidentsContainer { grid-template-columns: repeat(1, minmax(0, 1fr)) !important; gap: 0.5rem !important; }
+            body { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+            .incident-card { page-break-inside: avoid !important; box-shadow: none !important; border: 1px solid #e5e7eb; }
+            .print-title { font-size: 1.5rem !important; font-weight: bold; text-align: center; margin-bottom: 1rem; }
+            .tab-content { display: block !important; } /* Mostrar todo el contenido al imprimir */
+        }
+    </style>
+
+    <script type="module">
+        // Importaciones de Firebase
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { 
+            getAuth, 
+            onAuthStateChanged, 
+            GoogleAuthProvider, 
+            signInWithPopup, 
+            signOut,
+            createUserWithEmailAndPassword,
+            signInWithEmailAndPassword,
+            updateProfile
+        } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { 
+            getFirestore, 
+            doc, 
+            addDoc, 
+            deleteDoc, 
+            collection, 
+            query, 
+            orderBy, 
+            onSnapshot, 
+            serverTimestamp,
+            updateDoc,
+            getDoc,
+            setDoc, 
+            getDocs,
+            where
+        } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        
+        // --- PEGA TU FIREBASE CONFIG AQUÍ ---
+        const firebaseConfig = {
+  apiKey: "AIzaSyAtkcM7uyur764aXSICsp4yrnohGiqOJ-c",
+  authDomain: "control-de-incidencias.firebaseapp.com",
+  projectId: "control-de-incidencias",
+  storageBucket: "control-de-incidencias.firebasestorage.app",
+  messagingSenderId: "859515326253",
+  appId: "1:859515326253:web:4968365f186868e4904da4",
+  measurementId: "G-CZPE0HHLSC"
+};
+
+        // --- FIN DE FIREBASE CONFIG ---
+
+
+        // --- No toques el código de abajo ---
+        let app, auth, db;
+        try {
+            // Si el firebaseConfig de arriba es incorrecto, este 'try' fallará
+            if (typeof firebaseConfig === 'string') {
+                throw new Error("firebaseConfig no ha sido reemplazado. Pega tu llave de Firebase.");
+            }
+            
+            app = initializeApp(firebaseConfig);
+            auth = getAuth(app);
+            db = getFirestore(app);
+            
+            // --- 1. Variables Globales de Estado ---
+            let currentUser = null;
+            let currentUserRole = null; 
+            let allIncidents = [];
+            const provider = new GoogleAuthProvider(); 
+            let typeChartInstance = null;
+            let areaChartInstance = null;
+
+            // --- 2. Punto de Entrada Principal (Al cargar el DOM) ---
+            document.addEventListener('DOMContentLoaded', () => {
+                
+                // --- A. Selección de Elementos del DOM ---
+                const loginOverlay = document.getElementById('login-overlay');
+                const mainApp = document.getElementById('main-app'); // App de Incidencias
+                const roleDashboardOverlay = document.getElementById('role-dashboard-overlay'); 
+                const helpdeskApp = document.getElementById('helpdesk-app'); // App de Helpdesk
+                
+                const logoutButton = document.getElementById('logoutButton');
+                const dashboardLogoutButton = document.getElementById('dashboardLogoutButton'); 
+                const userIdDisplay = document.getElementById('user-id-display');
+                
+                const loginForm = document.getElementById('loginForm');
+                const registerForm = document.getElementById('registerForm');
+                const googleLoginButton = document.getElementById('googleLoginButton');
+                const authError = document.getElementById('auth-error');
+                const showRegisterButton = document.getElementById('showRegister');
+                const showLoginButton = document.getElementById('showLogin');
+
+                const adminCard = document.getElementById('admin-card');
+                const incidenciasCard = document.getElementById('incidencias-card');
+                const administrativosCard = document.getElementById('administrativos-card');
+                const backToDashboardButton = document.getElementById('backToDashboardButton');
+                const helpdeskBackToDashboardButton = document.getElementById('helpdeskBackToDashboardButton'); 
+
+                const incidentForm = document.getElementById('incidentForm');
+                const registradoPorInput = document.getElementById('registradoPor');
+                
+                const fotoInput = document.getElementById('foto');
+                const fotoPreviewContainer = document.getElementById('foto-preview-container');
+                const fotoPreview = document.getElementById('foto-preview');
+                const fotoClearButton = document.getElementById('foto-clear');
+                
+                const loadingIndicator = document.getElementById('loading');
+                const printButton = document.getElementById('printButton'); 
+                const serviceFilter = document.getElementById('serviceFilter');
+                const fechaDesde = document.getElementById('fechaDesde');
+                const fechaHasta = document.getElementById('fechaHasta');
+                const searchBox = document.getElementById('searchBox');
+
+                const editModal = document.getElementById('editModal');
+                const editForm = document.getElementById('editForm');
+                const editModalClose = document.getElementById('editModalClose');
+                
+                const adminModal = document.getElementById('adminModal');
+                const adminModalClose = document.getElementById('adminModalClose');
+                const adminUserList = document.getElementById('adminUserList');
+                const adminLoading = document.getElementById('adminLoading');
+
+                const chartsModal = document.getElementById('chartsModal');
+                const showChartsButton = document.getElementById('showChartsButton');
+                const chartsModalClose = document.getElementById('chartsModalClose');
+
+                const helpdeskForm = document.getElementById('helpdeskForm');
+                const helpdeskLoading = document.getElementById('helpdeskLoading');
+                const helpdeskTicketContainer = document.getElementById('helpdeskTicketContainer');
+                const helpdeskUserFilter = document.getElementById('helpdeskUserFilter'); 
+
+                // --- B. Controlador Principal de Autenticación ---
+                if (auth) {
+                    onAuthStateChanged(auth, async (user) => { 
+                        if (user) {
+                            try { 
+                                currentUser = user;
+                                
+                                loginOverlay.style.display = 'none';
+                                mainApp.style.display = 'none';
+                                roleDashboardOverlay.style.display = 'none';
+                                helpdeskApp.style.display = 'none'; 
+
+                                const userDocRef = doc(db, 'users', user.uid);
+                                const userDoc = await getDoc(userDocRef); 
+
+                                if (userDoc.exists()) {
+                                    currentUserRole = userDoc.data().rol;
+                                } else {
+                                    let defaultName = user.displayName || user.email.split('@')[0];
+                                    let defaultRole = 'incidencias'; 
+                                    
+                                    if (user.providerData.some(p => p.providerId === 'password')) {
+                                        defaultRole = 'administrativos'; 
+                                    }
+                                    
+                                    await setDoc(userDocRef, { 
+                                        name: defaultName,
+                                        email: user.email,
+                                        rol: defaultRole
+                                    });
+                                    currentUserRole = defaultRole;
+                                }
+                                
+                                setupRoleDashboard(user.displayName || user.email, currentUserRole);
+                                roleDashboardOverlay.style.display = 'flex';
+
+                            } catch (error) { 
+                                console.error("Error al obtener el rol del usuario:", error.message);
+                                showModal(`Error de permisos al leer tu rol (permission-denied). ¿Publicaste las nuevas Reglas de Seguridad de Firestore para la colección 'users'?`, () => {
+                                    // no-op
+                                });
+                                signOut(auth);
+                            }
+                        } else {
+                            currentUser = null;
+                            currentUserRole = null;
+                            mainApp.style.display = 'none';
+                            roleDashboardOverlay.style.display = 'none';
+                            helpdeskApp.style.display = 'none'; 
+                            loginOverlay.style.display = 'flex';
+                            
+                            if (window.firestoreListener) window.firestoreListener(); 
+                            if (window.helpdeskListener) window.helpdeskListener(); 
+                        }
+                    });
+                }
+                
+                // --- C. Asignación de Eventos (Event Listeners) ---
+
+                // Listeners de Login/Logout
+                if(googleLoginButton) googleLoginButton.onclick = () => {
+                    signInWithPopup(auth, provider).catch(handleAuthError);
+                };
+                
+                if(logoutButton) logoutButton.onclick = () => signOut(auth);
+                if(dashboardLogoutButton) dashboardLogoutButton.onclick = () => signOut(auth);
+
+                if(loginForm) loginForm.addEventListener('submit', (e) => {
+                    e.preventDefault();
+                    const email = document.getElementById('loginEmail').value;
+                    const pass = document.getElementById('loginPassword').value;
+                    signInWithEmailAndPassword(auth, email, pass).catch(handleAuthError);
+                });
+
+                if(registerForm) registerForm.addEventListener('submit', (e) => {
+                    e.preventDefault();
+                    const name = document.getElementById('registerName').value;
+                    const email = document.getElementById('registerEmail').value;
+                    const pass = document.getElementById('registerPassword').value;
+                    const rol = document.getElementById('registerRol').value; 
+
+                    if (!rol) {
+                        handleAuthError({ code: 'auth/missing-role', message: 'Por favor, selecciona un rol.' });
+                        return;
+                    }
+
+                    createUserWithEmailAndPassword(auth, email, pass)
+                        .then((userCredential) => {
+                            const user = userCredential.user;
+                            const userDocRef = doc(db, 'users', user.uid);
+                            
+                            const profilePromise = updateProfile(user, {
+                                displayName: name
+                            });
+                            
+                            const firestorePromise = setDoc(userDocRef, {
+                                name: name,
+                                email: user.email,
+                                rol: rol
+                            });
+
+                            return Promise.all([profilePromise, firestorePromise]);
+                        })
+                        .catch(handleAuthError);
+                });
+
+                // Toggle entre forms
+                if(showRegisterButton) showRegisterButton.onclick = () => {
+                    loginForm.style.display = 'none';
+                    registerForm.style.display = 'block';
+                    document.getElementById('registerToggle').style.display = 'block';
+                    document.getElementById('loginToggle').style.display = 'none';
+                    authError.innerText = '';
+                };
+                if(showLoginButton) showLoginButton.onclick = () => {
+                    loginForm.style.display = 'block';
+                    registerForm.style.display = 'none';
+                    document.getElementById('registerToggle').style.display = 'none';
+                    document.getElementById('loginToggle').style.display = 'block';
+                    authError.innerText = '';
+                };
+                
+                // Listeners del Dashboard de Roles
+                if(adminCard) adminCard.onclick = () => {
+                    if (currentUserRole === 'administrador') {
+                        openAdminPanel();
+                    }
+                };
+                
+                if(incidenciasCard) incidenciasCard.onclick = () => {
+                    if (currentUserRole !== 'incidencias' && currentUserRole !== 'administrador') return;
+                    
+                    userIdDisplay.innerText = currentUser.displayName || currentUser.email;
+                    registradoPorInput.value = currentUser.displayName || currentUser.email;
+                    registradoPorInput.readOnly = true;
+
+                    if(logoutButton) logoutButton.style.display = 'block';
+                    if(showChartsButton) showChartsButton.style.display = 'block';
+                    if(backToDashboardButton) backToDashboardButton.style.display = 'flex'; 
+                    
+                    if (!window.firestoreListener) {
+                        setupRealtimeListener(currentUser.uid);
+                    }
+                    
+                    roleDashboardOverlay.style.display = 'none';
+                    mainApp.style.display = 'flex';
+                };
+                
+                if(administrativosCard) administrativosCard.onclick = () => {
+                    const isAdmin = currentUserRole === 'administrador';
+                    const canUseHelpdesk = (currentUserRole === 'administrativos' || currentUserRole === 'incidencias' || isAdmin);
+
+                    if (!canUseHelpdesk) return;
+                    
+                    document.getElementById('helpdesk-user-display').innerText = currentUser.displayName || currentUser.email;
+                    setupHelpdeskListener();
+                    
+                    roleDashboardOverlay.style.display = 'none';
+                    helpdeskApp.style.display = 'flex';
+                };
+                
+                if(backToDashboardButton) backToDashboardButton.onclick = () => {
+                    mainApp.style.display = 'none';
+                    roleDashboardOverlay.style.display = 'flex';
+                };
+                
+                if(helpdeskBackToDashboardButton) helpdeskBackToDashboardButton.onclick = () => {
+                    helpdeskApp.style.display = 'none';
+                    roleDashboardOverlay.style.display = 'flex';
+                };
+
+                // Listeners de Formularios (Create/Update)
+                if(incidentForm) {
+                    incidentForm.addEventListener('submit', handleIncidentSubmit);
+                }
+                
+                if(helpdeskForm) {
+                    helpdeskForm.addEventListener('submit', handleHelpdeskSubmit);
+                }
+
+                if(editForm) {
+                    editForm.addEventListener('submit', handleEditSubmit);
+                }
+                
+                // Listeners de UI (Filtros, Modales, Foto, Pestañas Móviles)
+                if(printButton) printButton.onclick = () => window.print();
+                if(serviceFilter) serviceFilter.onchange = renderIncidents;
+                if(fechaDesde) fechaDesde.onchange = renderIncidents;
+                if(fechaHasta) fechaHasta.onchange = renderIncidents;
+                if(searchBox) searchBox.oninput = renderIncidents;
+
+                if(editModalClose) editModalClose.onclick = () => editModal.style.display = 'none';
+                if(adminModalClose) adminModalClose.onclick = () => adminModal.style.display = 'none';
+                if(chartsModalClose) chartsModalClose.onclick = () => chartsModal.style.display = 'none';
+                if(showChartsButton) showChartsButton.onclick = openChartsModal;
+                
+                if(helpdeskUserFilter) helpdeskUserFilter.onchange = setupHelpdeskListener;
+
+                if(fotoInput) {
+                    fotoInput.addEventListener('change', (e) => {
+                        const file = e.target.files[0];
+                        if (file) {
+                            if (file.size > 15 * 1024 * 1024) { // Límite de 15MB
+                                showModal("La imagen es demasiado grande. Elige una de menos de 15MB.", () => {});
+                                clearFotoPreview();
+                                return;
+                            }
+                            const reader = new FileReader();
+                            reader.onload = (event) => {
+                                fotoPreview.src = event.target.result;
+                                fotoPreviewContainer.style.display = 'block';
+                            };
+                            reader.readAsDataURL(file);
+                        } else {
+                            clearFotoPreview();
+                        }
+                    });
+                }
+                if(fotoClearButton) fotoClearButton.onclick = clearFotoPreview;
+
+                // --- ¡¡¡CORRECCIÓN DEL BUG DE PESTAÑAS!!! ---
+                document.querySelectorAll('.mobile-tab-button').forEach(button => {
+                    button.addEventListener('click', () => {
+                        const targetId = button.dataset.target;
+                        const target = document.getElementById(targetId);
+
+                        // --- INICIO DE LA CORRECCIÓN ---
+                        if (!target) {
+                            console.error("No se encontró el contenido de la pestaña:", targetId);
+                            return;
+                        }
+
+                        // Usamos .closest('main') para encontrar el contenedor principal
+                        const mainContainer = target.closest('main');
+                        if (!mainContainer) {
+                             console.error("No se encontró el contenedor <main> de las pestañas.");
+                             return;
+                        }
+                        // --- FIN DE LA CORRECCIÓN ---
+
+                        // Ocultar todos los contenidos de pestañas en el mismo contenedor
+                        mainContainer.querySelectorAll('.tab-content').forEach(content => {
+                            content.classList.remove('active');
+                        });
+
+                        // Mostrar el contenido objetivo
+                        target.classList.add('active');
+
+                        // Actualizar estilo de botones
+                        button.parentElement.querySelectorAll('.mobile-tab-button').forEach(btn => {
+                            btn.classList.remove('bg-blue-600', 'text-white');
+                            btn.classList.add('bg-gray-200', 'text-gray-700');
+                        });
+                        button.classList.add('bg-blue-600', 'text-white');
+                        button.classList.remove('bg-gray-200', 'text-gray-700');
+                    });
+                });
+                // --- FIN DE LA CORRECCIÓN ---
+
+
+                // --- D. Inicialización de la App ---
+                setDefaultDate();
+
+            }); // --- FIN de DOMContentLoaded ---
+
+
+            // --- SECCIÓN 1: Lógica de Autenticación y Roles ---
+            
+            function handleAuthError(error) {
+                console.error("Error de Auth:", error.code, error.message);
+                const authError = document.getElementById('auth-error');
+                if(!authError) return;
+                
+                let message = "Error desconocido.";
+                switch (error.code) {
+                    case "auth/missing-role": message = error.message; break;
+                    case "auth/wrong-password": message = "Contraseña incorrecta."; break;
+                    case "auth/user-not-found": message = "No se encontró un usuario con ese correo."; break;
+                    case "auth/email-already-in-use": message = "El correo electrónico ya está en uso."; break;
+                    case "auth/invalid-email": message = "El correo electrónico no es válido."; break;
+                    case "auth/weak-password": message = "La contraseña debe tener al menos 6 caracteres."; break;
+                    case "auth/unauthorized-domain": message = "Este dominio no está autorizado."; break;
+                    default: message = error.message;
+                }
+                authError.innerText = message;
+            }
+
+            function setupRoleDashboard(userName, userRole) {
+                document.getElementById('dashboard-username').innerText = userName;
+
+                const adminCard = document.getElementById('admin-card');
+                const incidenciasCard = document.getElementById('incidencias-card');
+                const administrativosCard = document.getElementById('administrativos-card');
+                const isAdmin = userRole === 'administrador';
+                
+                if (!isAdmin) {
+                    adminCard.classList.add('opacity-50', 'cursor-not-allowed', 'bg-gray-200');
+                    adminCard.classList.remove('hover:bg-blue-700');
+                } else {
+                    adminCard.classList.remove('opacity-50', 'cursor-not-allowed', 'bg-gray-200');
+                    adminCard.classList.add('hover:bg-blue-700');
+                }
+
+                if (userRole !== 'incidencias' && !isAdmin) {
+                    incidenciasCard.classList.add('opacity-50', 'cursor-not-allowed', 'bg-gray-200');
+                    incidenciasCard.classList.remove('hover:bg-teal-700');
+                } else {
+                    incidenciasCard.classList.remove('opacity-50', 'cursor-not-allowed', 'bg-gray-200');
+                    incidenciasCard.classList.add('hover:bg-teal-700');
+                }
+
+                const canUseHelpdesk = (userRole === 'administrativos' || userRole === 'incidencias' || isAdmin);
+                if (!canUseHelpdesk) {
+                    administrativosCard.classList.add('opacity-50', 'cursor-not-allowed', 'bg-gray-200');
+                    administrativosCard.classList.remove('hover:bg-purple-700');
+                } else {
+                    administrativosCard.classList.remove('opacity-50', 'cursor-not-allowed', 'bg-gray-200');
+                    administrativosCard.classList.add('hover:bg-purple-700');
+                }
+            }
+            
+            // --- SECCIÓN 2: Lógica del Panel de Administrador ---
+            
+            async function openAdminPanel() {
+                const adminModal = document.getElementById('adminModal');
+                const adminUserList = document.getElementById('adminUserList');
+                const adminLoading = document.getElementById('adminLoading');
+                
+                adminModal.style.display = 'flex';
+                adminUserList.innerHTML = '';
+                adminLoading.style.display = 'block';
+
+                try {
+                    const usersQuery = query(collection(db, "users"));
+                    const querySnapshot = await getDocs(usersQuery);
+
+                    adminLoading.style.display = 'none';
+                    
+                    const users = [];
+                    querySnapshot.forEach((doc) => {
+                        users.push({ id: doc.id, ...doc.data() });
+                    });
+
+                    users.sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+
+                    renderUserList(users);
+
+                } catch (error) {
+                    console.error("Error al cargar usuarios (¿no eres admin?):", error);
+                    adminLoading.style.display = 'none';
+                    showModal(`Error al cargar usuarios: ${error.message}. Solución: Asegúrate de haber publicado las Reglas de Seguridad de Firestore que permiten a los administradores 'listar' la colección 'users'.`, () => {});
+                }
+            }
+
+            function renderUserList(users) {
+                const adminUserList = document.getElementById('adminUserList');
+                adminUserList.innerHTML = ''; 
+                
+                const tableHeader = `
+                    <div class="grid grid-cols-3 gap-4 p-2 text-xs font-medium text-gray-500 uppercase border-b">
+                        <span>Usuario</span>
+                        <span>Email</span>
+                        <span>Rol</span>
+                    </div>
+                `;
+                adminUserList.insertAdjacentHTML('beforeend', tableHeader);
+
+                users.forEach(user => {
+                    const userRow = document.createElement('div');
+                    userRow.className = 'grid grid-cols-3 gap-4 p-3 items-center border-b hover:bg-gray-50';
+                    
+                    const isCurrentUser = user.id === currentUser.uid;
+                    const disabled = isCurrentUser ? 'disabled' : '';
+
+                    userRow.innerHTML = `
+                        <div class="font-medium text-gray-900">${user.name || 'N/A'}</div>
+                        <div class="text-sm text-gray-600">${user.email || 'N/A'}</div>
+                        <div>
+                            <select onchange="window.changeUserRole('${user.id}', this.value)" ${disabled} 
+                                class="text-sm bg-gray-50 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500 p-1.5 ${isCurrentUser ? 'cursor-not-allowed opacity-70' : ''}">
+                                <option value="administrativos" ${user.rol === 'administrativos' ? 'selected' : ''}>Administrativo</option>
+                                <option value="incidencias" ${user.rol === 'incidencias' ? 'selected' : ''}>Incidencias</option>
+                                <option value="administrador" ${user.rol === 'administrador' ? 'selected' : ''}>Administrador</option>
+                            </select>
+                            ${isCurrentUser ? '<span class="text-xs text-gray-400 ml-2">(Tú)</span>' : ''}
+                        </div>
+                    `;
+                    adminUserList.appendChild(userRow);
+                });
+            }
+            
+            window.changeUserRole = async (userId, newRole) => {
+                console.log(`Cambiando rol de ${userId} a ${newRole}`);
+                try {
+                    const userDocRef = doc(db, 'users', userId);
+                    await updateDoc(userDocRef, {
+                        rol: newRole
+                    });
+                    showToast("Rol de usuario actualizado correctamente.");
+                } catch (error) {
+                    console.error("Error al actualizar rol:", error);
+                    showModal(`Error al actualizar rol: ${error.message}`, () => {});
+                    openAdminPanel();
+                }
+            }
+
+            // --- SECCIÓN 3: App de Incidencias (Lectura) ---
+            
+            function setupRealtimeListener(uid) {
+                if (!db) return;
+                
+                if (window.firestoreListener) window.firestoreListener(); 
+                
+                const q = query(
+                    collection(db, `incidencias_publicas`),
+                    orderBy("timestamp", "desc")
+                );
+                
+                window.firestoreListener = onSnapshot(q, (snapshot) => {
+                    const loadingIndicator = document.getElementById('loading');
+                    if(loadingIndicator) loadingIndicator.style.display = 'none';
+                    
+                    allIncidents = snapshot.docs.map(docSnap => ({
+                        id: docSnap.id,
+                        data: docSnap.data()
+                    }));
+                    
+                    renderIncidents(); 
+                    
+                    const showChartsButton = document.getElementById('showChartsButton');
+                    if(showChartsButton) showChartsButton.style.display = allIncidents.length > 0 ? 'block' : 'none';
+
+                }, (error) => {
+                    console.error("Error en el listener de Firestore:", error);
+                    showModal(`Error al leer datos: ${error.message}.`, () => {});
+                });
+            }
+
+            function renderIncidents() {
+                const incidentsContainer = document.getElementById('incidentsContainer');
+                const serviceFilter = document.getElementById('serviceFilter');
+                const fechaDesde = document.getElementById('fechaDesde');
+                const fechaHasta = document.getElementById('fechaHasta');
+                const searchBox = document.getElementById('searchBox');
+                
+                if (!incidentsContainer || !serviceFilter || !fechaDesde || !fechaHasta || !searchBox) return;
+
+                const filterValue = serviceFilter.value;
+                const desdeValue = fechaDesde.value;
+                const hastaValue = fechaHasta.value;
+                const searchValue = searchBox.value.toLowerCase().trim();
+                
+                incidentsContainer.innerHTML = ''; 
+                
+                const filteredIncidents = allIncidents.filter(incident => {
+                    const data = incident.data;
+                    const incidentFecha = data.fecha; 
+                    const areaMatch = (filterValue === 'all') || (data.servicio === filterValue);
+                    const desdeMatch = !desdeValue || (incidentFecha >= desdeValue);
+                    const hastaMatch = !hastaValue || (incidentFecha <= hastaValue);
+                    const searchMatch = !searchValue || 
+                                        (data.descripcion && data.descripcion.toLowerCase().includes(searchValue)) ||
+                                        (data.servicio && data.servicio.toLowerCase().includes(searchValue)) ||
+                                        (data.registradoPor && data.registradoPor.toLowerCase().includes(searchValue));
+                    return areaMatch && desdeMatch && hastaMatch && searchMatch;
+                });
+
+                if (filteredIncidents.length === 0) {
+                    let message = 'No hay incidencias para los filtros seleccionados.';
+                    if (filterValue === 'all' && !desdeValue && !hastaValue && !searchValue && allIncidents.length === 0) {
+                        message = 'No hay incidencias registradas aún.';
+                    }
+                    incidentsContainer.innerHTML = `
+                        <div class="text-center py-10 text-gray-500 fade-in">
+                            <i data-lucide="clipboard-list" class="w-16 h-16 mx-auto mb-4 text-gray-300"></i>
+                            <p>${message}</p>
+                        </div>
+                    `;
+                    lucide.createIcons();
+                    return;
+                }
+
+                filteredIncidents.forEach(incident => {
+                    renderCard(incident.id, incident.data);
+                });
+                lucide.createIcons();
+            }
+
+            function renderCard(id, data) {
+                const incidentsContainer = document.getElementById('incidentsContainer');
+                if(!incidentsContainer) return;
+                
+                let colorClass = "", iconType = "", badgeClass = "";
+                if (data.tipo === 'Malo') {
+                    colorClass = "border-l-8 border-red-600 bg-white shadow-sm hover:shadow-md";
+                    badgeClass = "bg-red-100 text-red-800 border border-red-200";
+                    iconType = "alert-circle";
+                } else if (data.tipo === 'Regular') {
+                    colorClass = "border-l-8 border-yellow-500 bg-white shadow-sm hover:shadow-md";
+                    badgeClass = "bg-yellow-100 text-yellow-800 border border-yellow-200";
+                    iconType = "alert-triangle";
+                } else {
+                    colorClass = "border-l-8 border-green-500 bg-white shadow-sm hover:shadow-md";
+                    badgeClass = "bg-green-100 text-green-800 border border-green-200";
+                    iconType = "check-circle";
+                }
+                
+                const isOwner = currentUser && data.creatorUid === currentUser.uid;
+                const isAdmin = currentUserRole === 'administrador';
+                const canModify = isOwner || isAdmin; 
+                
+                const card = document.createElement('div');
+                card.className = `incident-card relative p-5 rounded-lg mb-4 transition-all duration-200 fade-in ${colorClass}`;
+                
+                const safeDescription = data.descripcion ? data.descripcion.replace(/</g, "&lt;").replace(/>/g, "&gt;") : "";
+                const safeAccion = data.accion ? data.accion.replace(/</g, "&lt;").replace(/>/g, "&gt;") : "Sin observaciones.";
+
+                card.innerHTML = `
+                    <div class="flex justify-between items-start mb-3">
+                        <div class="flex items-center gap-2">
+                            <span class="px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wide ${badgeClass} flex items-center gap-1">
+                                <i data-lucide="${iconType}" class="w-3 h-3"></i> ${data.tipo}
+                            </span>
+                            <span class="text-xs text-gray-400 font-mono">${data.fecha} | ${data.hora}</span>
+                        </div>
+                        <div class="flex gap-2 print-hide">
+                            ${canModify ? `
+                            <button onclick="window.openEditModal('${id}')" class="text-gray-400 hover:text-blue-500 transition-colors" title="Editar">
+                                <i data-lucide="edit-3" class="w-4 h-4"></i>
+                            </button>
+                            <button onclick="window.deleteIncident('${id}')" class="text-gray-400 hover:text-red-500 transition-colors" title="Eliminar">
+                                <i data-lucide="trash-2" class="w-4 h-4"></i>
+                            </button>
+                            ` : `<div class="w-8 h-4"></div>`}
+                        </div>
+                    </div>
+                    <h3 class="font-bold text-gray-800 text-lg mb-1">${data.servicio}</h3>
+                    <div class="space-y-3 mt-3">
+                        <div>
+                            <p class="text-xs text-gray-500 uppercase font-semibold">Ocurrencia / Actividad Clave</p>
+                            <p class="text-gray-700 leading-relaxed whitespace-pre-wrap">${safeDescription}</p>
+                        </div>
+                        <div class="bg-gray-50 p-3 rounded border border-gray-100">
+                            <p class="text-xs text-gray-500 uppercase font-semibold flex items-center gap-1">
+                                <i data-lucide="clipboard-check" class="w-3 h-3"></i> Acción Tomada / Observaciones
+                            </p>
+                            <p class="text-gray-700 text-sm mt-1 whitespace-pre-wrap">${safeAccion}</p>
+                        </div>
+                        ${data.imageUrl ? `
+                        <div class="mt-3 print-hide">
+                            <p class="text-xs text-gray-500 uppercase font-semibold flex items-center gap-1">
+                                <i data-lucide="camera" class="w-3 h-3"></i> Foto Adjunta
+                            </p>
+                            <a href="${data.imageUrl}" target="_blank" class="mt-2 inline-block">
+                                <img src="${data.imageUrl}" loading="lazy" class="w-32 h-32 object-cover rounded-lg border border-gray-200 hover:opacity-80 transition-opacity">
+                            </a>
+                        </div>
+                        ` : ''}
+                    </div>
+                    <div class="mt-4 pt-3 border-t border-gray-100 flex items-center text-sm text-gray-500">
+                        <i data-lucide="user" class="w-3 h-3 mr-1"></i> 
+                        Registrado por: <span class="font-medium ml-1 text-gray-700">${data.registradoPor}</span>
+                    </div>
+                `;
+                incidentsContainer.appendChild(card);
+            }
+
+            // --- SECCIÓN 4: App de Incidencias (CRUD) ---
+
+            async function handleIncidentSubmit(e) {
+                e.preventDefault();
+                if (!currentUser) return;
+                
+                const submitBtn = document.getElementById('submitBtn');
+                const originalText = submitBtn.innerHTML;
+                submitBtn.disabled = true;
+                const fotoInput = document.getElementById('foto');
+
+                try {
+                    const file = fotoInput.files[0];
+                    let imageBase64 = null; 
+                    if (file) {
+                        submitBtn.innerHTML = `<i data-lucide="image" class="animate-spin mr-2"></i> Procesando foto...`;
+                        lucide.createIcons();
+                        imageBase64 = await resizeAndEncodeImage(file, 800, 0.8);
+                        submitBtn.innerHTML = `<i data-lucide="loader" class="animate-spin mr-2"></i> Guardando...`;
+                        lucide.createIcons();
+                    } else {
+                        submitBtn.innerHTML = `<i data-lucide="loader" class="animate-spin mr-2"></i> Guardando...`;
+                        lucide.createIcons();
+                    }
+                    
+                    const formData = {
+                        fecha: document.getElementById('fecha').value,
+                        hora: document.getElementById('hora').value,
+                        servicio: document.getElementById('servicio').value,
+                        descripcion: document.getElementById('descripcion').value,
+                        accion: document.getElementById('accion').value,
+                        registradoPor: document.getElementById('registradoPor').value, 
+                        creatorUid: currentUser.uid, 
+                        tipo: document.getElementById('tipo').value,
+                        imageUrl: imageBase64,
+                        timestamp: serverTimestamp() 
+                    };
+                    
+                    await addDoc(collection(db, `incidencias_publicas`), formData);
+                    
+                    document.getElementById('incidentForm').reset();
+                    setDefaultDate();
+                    document.getElementById('registradoPor').value = currentUser.displayName || currentUser.email; 
+                    clearFotoPreview();
+                    showToast("Incidencia registrada correctamente");
+                    
+                    // En móvil, cambiar a la pestaña de bitácora
+                    if (window.innerWidth < 768) {
+                        document.querySelector('#main-app .mobile-tab-button[data-target="incidentContentSection"]').click();
+                    }
+
+                } catch (error) {
+                    console.error("Error al guardar:", error);
+                    showModal(`Error al guardar: ${error.message}.`, () => {});
+                } finally {
+                   submitBtn.disabled = false;
+                   submitBtn.innerHTML = originalText;
+                   lucide.createIcons();
+                }
+            }
+            
+            async function handleEditSubmit(e) {
+                e.preventDefault();
+                if (!currentUser) return;
+                
+                const incidentId = document.getElementById('edit-id').value;
+                if (!incidentId) return;
+                
+                const submitBtn = document.getElementById('editSubmitBtn');
+                submitBtn.disabled = true;
+                submitBtn.innerText = "Actualizando...";
+                
+                try {
+                    const docRef = doc(db, 'incidencias_publicas', incidentId);
+                    const updatedData = {
+                        fecha: document.getElementById('edit-fecha').value,
+                        hora: document.getElementById('edit-hora').value,
+                        servicio: document.getElementById('edit-servicio').value,
+                        descripcion: document.getElementById('edit-descripcion').value,
+                        accion: document.getElementById('edit-accion').value,
+                        tipo: document.getElementById('edit-tipo').value,
+                    };
+                    
+                    await updateDoc(docRef, updatedData);
+                    showToast("Incidencia actualizada");
+                    document.getElementById('editModal').style.display = 'none';
+                    
+                } catch (error) {
+                    console.error("Error al actualizar:", error);
+                    showModal(`Error al actualizar: ${error.message}`, () => {});
+                } finally {
+                    submitBtn.disabled = false;
+                    submitBtn.innerText = "Guardar Cambios";
+                }
+            }
+
+            window.openEditModal = (id) => {
+                const incident = allIncidents.find(inc => inc.id === id);
+                if (!incident) return;
+                
+                const data = incident.data;
+                const canModify = (currentUser && data.creatorUid === currentUser.uid) || currentUserRole === 'administrador';
+                if (!canModify) return; 
+
+                document.getElementById('edit-id').value = id;
+                document.getElementById('edit-fecha').value = data.fecha;
+                document.getElementById('edit-hora').value = data.hora;
+                document.getElementById('edit-servicio').value = data.servicio;
+                document.getElementById('edit-descripcion').value = data.descripcion;
+                document.getElementById('edit-accion').value = data.accion;
+                document.getElementById('edit-tipo').value = data.tipo;
+                document.getElementById('edit-registradoPor').value = data.registradoPor;
+                
+                const editFotoPreview = document.getElementById('edit-foto-preview');
+                if (data.imageUrl) {
+                    editFotoPreview.innerHTML = `
+                        <a href="${data.imageUrl}" target="_blank" title="Ver foto en tamaño completo">
+                            <img src="${data.imageUrl}" class="w-32 h-32 object-cover rounded-lg border border-gray-200 hover:opacity-80 transition-opacity">
+                        </a>
+                    `;
+                } else {
+                    editFotoPreview.innerHTML = '<p class="text-sm text-gray-500">Sin foto adjunta.</p>';
+                }
+                document.getElementById('editModal').style.display = 'flex';
+            }
+
+            window.deleteIncident = async (id) => {
+                const incident = allIncidents.find(inc => inc.id === id);
+                if (!incident) return;
+                
+                const canModify = (currentUser && incident.data.creatorUid === currentUser.uid) || currentUserRole === 'administrador';
+                if (!canModify) return; 
+
+                showModal('¿Estás seguro de eliminar este reporte?', async () => {
+                    try {
+                        await deleteDoc(doc(db, `incidencias_publicas`, id));
+                        showToast("Reporte eliminado");
+                    } catch (err) { console.error(err); }
+                });
+            }
+
+            // --- SECCIÓN 5: App de Mesa de Ayuda (Help Desk) ---
+
+            async function handleHelpdeskSubmit(e) {
+                e.preventDefault();
+                if (!currentUser) return;
+
+                const submitBtn = document.getElementById('helpdeskSubmitBtn');
+                const originalText = submitBtn.innerHTML;
+                submitBtn.disabled = true;
+                submitBtn.innerHTML = `<i data-lucide="loader" class="animate-spin mr-2"></i> Enviando Ticket...`;
+                lucide.createIcons();
+                
+                try {
+                    const ticketData = {
+                        problemArea: document.getElementById('problemArea').value,
+                        priority: document.getElementById('problemPriority').value,
+                        description: document.getElementById('problemDescription').value,
+                        
+                        creatorUid: currentUser.uid,
+                        creatorName: currentUser.displayName || currentUser.email,
+                        
+                        status: 'Nuevo', // Estado inicial
+                        solution: '', // Solución vacía
+                        timestamp: serverTimestamp()
+                    };
+
+                    await addDoc(collection(db, 'helpdesk_tickets'), ticketData);
+                    document.getElementById('helpdeskForm').reset();
+                    showToast("Ticket de ayuda enviado correctamente.");
+
+                    // En móvil, cambiar a la pestaña de tickets
+                    if (window.innerWidth < 768) {
+                        document.querySelector('#helpdesk-app .mobile-tab-button[data-target="helpdeskContentSection"]').click();
+                    }
+                    
+                } catch (error) {
+                    console.error("Error al enviar ticket:", error);
+                    showModal(`Error al enviar ticket: ${error.message}.`, () => {});
+                } finally {
+                    submitBtn.disabled = false;
+                    submitBtn.innerHTML = originalText;
+                    lucide.createIcons();
+                }
+            }
+
+            function setupHelpdeskListener() {
+                if (!db || !currentUser) return;
+                
+                if (window.helpdeskListener) window.helpdeskListener();
+
+                const helpdeskLoading = document.getElementById('helpdeskLoading');
+                const helpdeskUserFilter = document.getElementById('helpdeskUserFilter');
+                helpdeskLoading.style.display = 'block';
+
+                let q;
+                const isAdmin = currentUserRole === 'administrador';
+                const filterValue = helpdeskUserFilter.value;
+
+                helpdeskUserFilter.style.display = isAdmin ? 'block' : 'none';
+
+                if (isAdmin && filterValue === 'all') {
+                    q = query(
+                        collection(db, `helpdesk_tickets`),
+                        orderBy("timestamp", "desc")
+                    );
+                } else {
+                    q = query(
+                        collection(db, `helpdesk_tickets`),
+                        where("creatorUid", "==", currentUser.uid),
+                        orderBy("timestamp", "desc")
+                    );
+                }
+                
+                window.helpdeskListener = onSnapshot(q, (snapshot) => {
+                    helpdeskLoading.style.display = 'none';
+                    const helpdeskTicketContainer = document.getElementById('helpdeskTicketContainer');
+                    helpdeskTicketContainer.innerHTML = '';
+
+                    if (snapshot.empty) {
+                        helpdeskTicketContainer.innerHTML = `
+                            <div class="text-center py-10 text-gray-500 fade-in">
+                                <i data-lucide="ticket" class="w-16 h-16 mx-auto mb-4 text-gray-300"></i>
+                                <p>No hay tickets de ayuda registrados.</p>
+                            </div>
+                        `;
+                        lucide.createIcons();
+                        return;
+                    }
+
+                    snapshot.forEach((docSnap) => {
+                        renderHelpdeskCard(docSnap.id, docSnap.data());
+                    });
+                    lucide.createIcons();
+                }, (error) => {
+                    console.error("Error en el listener de Helpdesk:", error);
+                    showModal(`Error al leer tickets: ${error.message}. ¿Publicaste las reglas de seguridad para 'helpdesk_tickets'?`, () => {});
+                });
+            }
+
+            function renderHelpdeskCard(id, data) {
+                const helpdeskTicketContainer = document.getElementById('helpdeskTicketContainer');
+                if(!helpdeskTicketContainer) return;
+                
+                const isAdmin = currentUserRole === 'administrador';
+                
+                let statusColorClass = "", statusBadgeClass = "", statusIcon = "";
+                if (data.status === 'Nuevo') {
+                    statusColorClass = "ring-red-500";
+                    statusBadgeClass = "bg-red-100 text-red-800";
+                    statusIcon = "alert-circle";
+                } else if (data.status === 'En Proceso') {
+                    statusColorClass = "ring-yellow-500";
+                    statusBadgeClass = "bg-yellow-100 text-yellow-800";
+                    statusIcon = "loader";
+                } else { // Resuelto
+                    statusColorClass = "ring-green-500";
+                    statusBadgeClass = "bg-green-100 text-green-800";
+                    statusIcon = "check-circle";
+                }
+
+                let priorityBadgeClass = "";
+                if (data.priority === 'Alta') {
+                    priorityBadgeClass = "bg-red-200 text-red-900";
+                } else if (data.priority === 'Media') {
+                    priorityBadgeClass = "bg-yellow-200 text-yellow-900";
+                } else { // Baja
+                    priorityBadgeClass = "bg-gray-200 text-gray-800";
+                }
+
+                const card = document.createElement('div');
+                card.className = `relative p-5 rounded-lg mb-4 bg-white shadow-sm ring-2 ${statusColorClass} transition-all duration-200 fade-in`;
+                
+                const formattedDate = data.timestamp ? new Date(data.timestamp.seconds * 1000).toLocaleString('es-PE') : '...';
+                
+                const safeDescription = data.description ? data.description.replace(/</g, "&lt;").replace(/>/g, "&gt;") : "";
+                const safeSolution = data.solution ? data.solution.replace(/</g, "&lt;").replace(/>/g, "&gt;") : "";
+
+                card.innerHTML = `
+                    <div class="flex justify-between items-start mb-3">
+                        <div class="flex items-center gap-2 flex-wrap">
+                            <span class="px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wide ${statusBadgeClass} flex items-center gap-1">
+                                <i data-lucide="${statusIcon}" class="w-3 h-3 ${data.status === 'En Proceso' ? 'animate-spin' : ''}"></i> ${data.status}
+                            </span>
+                            <span class="px-3 py-1 rounded-full text-xs font-medium ${priorityBadgeClass}">
+                                Prioridad: ${data.priority}
+                            </span>
+                            <span class="text-xs text-gray-400 font-mono">${formattedDate}</span>
+                        </div>
+                    </div>
+
+                    <div class="space-y-3 mt-3">
+                        <div>
+                            <p class="text-xs text-gray-500 uppercase font-semibold">Reportado Por: <span class="text-gray-700 normal-case">${data.creatorName}</span></p>
+                            <p class="text-xs text-gray-500 uppercase font-semibold mt-1">Área del Problema: <span class="text-gray-700 normal-case">${data.problemArea}</span></p>
+                        </div>
+                        <div>
+                            <p class="text-xs text-gray-500 uppercase font-semibold">Descripción del Problema</p>
+                            <p class="text-gray-700 leading-relaxed whitespace-pre-wrap">${safeDescription}</p>
+                        </div>
+
+                        <div class="${isAdmin ? 'bg-blue-50 p-3 rounded border border-blue-100' : 'bg-gray-50 p-3 rounded border border-gray-100'}">
+                            <p class="text-xs ${isAdmin ? 'text-blue-700' : 'text-gray-500'} uppercase font-semibold flex items-center gap-1">
+                                <i data-lucide="wrench" class="w-3 h-3"></i> Solución (Equipo de Informática)
+                            </p>
+                            
+                            ${isAdmin ? `
+                                <textarea id="solution-${id}" class="w-full text-sm p-2 mt-2 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500" rows="2" placeholder="Escribe la solución aquí...">${safeSolution}</textarea>
+                                <div class="flex justify-between items-center mt-2 gap-2">
+                                    <div>
+                                        <label for="status-${id}" class="text-xs font-medium">Cambiar Estado:</label>
+                                        <select id="status-${id}" class="text-sm bg-white border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500 p-1">
+                                            <option value="Nuevo" ${data.status === 'Nuevo' ? 'selected' : ''}>Nuevo</option>
+                                            <option value="En Proceso" ${data.status === 'En Proceso' ? 'selected' : ''}>En Proceso</option>
+                                            <option value="Resuelto" ${data.status === 'Resuelto' ? 'selected' : ''}>Resuelto</option>
+                                        </select>
+                                    </div>
+                                    <button onclick="window.saveHelpdeskSolution('${id}')" class="px-3 py-1.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 text-sm font-medium flex items-center gap-1">
+                                        <i data-lucide="save" class="w-4 h-4"></i> Guardar
+                                    </button>
+                                </div>
+                            ` : `
+                                <p class="text-gray-700 text-sm mt-1 whitespace-pre-wrap">${safeSolution || "Aún sin solución."}</p>
+                            `}
+                        </div>
+                    </div>
+                `;
+                helpdeskTicketContainer.appendChild(card);
+            }
+
+            window.saveHelpdeskSolution = async (ticketId) => {
+                if (currentUserRole !== 'administrador') return;
+
+                const solutionText = document.getElementById(`solution-${ticketId}`).value;
+                const newStatus = document.getElementById(`status-${ticketId}`).value;
+
+                try {
+                    const docRef = doc(db, 'helpdesk_tickets', ticketId);
+                    await updateDoc(docRef, {
+                        solution: solutionText,
+                        status: newStatus
+                    });
+                    showToast("Solución actualizada correctamente.");
+                } catch (error) {
+                    console.error("Error al guardar solución:", error);
+                    showModal(`Error al guardar: ${error.message}`, () => {});
+                }
+            }
+
+
+            // --- SECCIÓN 6: Lógica de Gráficos ---
+            
+            function openChartsModal() {
+                document.getElementById('chartsModal').style.display = 'flex';
+                const typesData = { 'Bueno': 0, 'Regular': 0, 'Malo': 0 };
+                const areasData = {};
+                const serviceList = ["Archivos", "Archivos Especiales", "SEM", "HIS", "Admisión Emergencia", "Admisión", "Call Center", "Soporte", "Comunicación", "Data Center"];
+                serviceList.forEach(area => areasData[area] = 0);
+                
+                allIncidents.forEach(incident => {
+                    const data = incident.data;
+                    if (data.tipo in typesData) typesData[data.tipo]++;
+                    if (data.servicio in areasData) {
+                         areasData[data.servicio]++;
+                    }
+                });
+
+                const typeCtx = document.getElementById('typeChart').getContext('2d');
+                if (typeChartInstance) typeChartInstance.destroy();
+                typeChartInstance = new Chart(typeCtx, {
+                    type: 'pie',
+                    data: {
+                        labels: ['Bueno', 'Regular', 'Malo'],
+                        datasets: [{
+                            label: 'Tipos de Incidencia',
+                            data: [typesData['Bueno'], typesData['Regular'], typesData['Malo']],
+                            backgroundColor: ['rgba(22, 163, 74, 0.7)', 'rgba(234, 179, 8, 0.7)', 'rgba(220, 38, 38, 0.7)'],
+                            borderColor: ['rgba(22, 163, 74, 1)', 'rgba(234, 179, 8, 1)', 'rgba(220, 38, 38, 1)'],
+                            borderWidth: 1
+                        }]
+                    },
+                    options: { responsive: true, plugins: { legend: { position: 'top' }, title: { display: true, text: 'Total de Incidencias por Tipo' } } }
+                });
+
+                const areaCtx = document.getElementById('areaChart').getContext('2d');
+                if (areaChartInstance) areaChartInstance.destroy();
+                areaChartInstance = new Chart(areaCtx, {
+                    type: 'bar',
+                    data: {
+                        labels: Object.keys(areasData),
+                        datasets: [{
+                            label: 'Nº de Incidencias',
+                            data: Object.values(areasData),
+                            backgroundColor: 'rgba(59, 130, 246, 0.7)',
+                            borderColor: 'rgba(59, 130, 246, 1)',
+                            borderWidth: 1
+                        }]
+                    },
+                    options: { responsive: true, scales: { y: { beginAtZero: true, ticks: { stepSize: 1 } } }, plugins: { legend: { display: false }, title: { display: true, text: 'Total de Incidencias por Área' } } }
+                });
+            }
+            
+            // --- SECCIÓN 7: Funciones de Utilidad (Helpers) ---
+            
+            function showToast(message) {
+                const toast = document.createElement('div');
+                toast.className = 'fixed bottom-5 right-5 bg-gray-800 text-white px-6 py-3 rounded-lg shadow-lg z-50 fade-in print-hide';
+                toast.innerText = message;
+                document.body.appendChild(toast);
+                setTimeout(() => {
+                    toast.style.opacity = 0;
+                    setTimeout(() => toast.remove(), 300);
+                }, 3000);
+            }
+
+            function showModal(message, onConfirm) {
+                const oldModal = document.getElementById('confirmModal');
+                if (oldModal) oldModal.remove();
+                
+                const modalBackdrop = document.createElement('div');
+                modalBackdrop.id = 'confirmModal';
+                modalBackdrop.className = 'fixed inset-0 bg-gray-900 bg-opacity-50 z-40 flex justify-center items-center p-4 print-hide';
+                
+                const isConfirm = onConfirm && typeof onConfirm === 'function' && onConfirm.toString() !== '() => {}';
+                
+                modalBackdrop.innerHTML = `
+                    <div class="bg-white rounded-lg shadow-xl p-6 w-full max-w-sm fade-in">
+                        <h3 class="text-lg font-medium text-gray-900 mb-4">${isConfirm ? 'Confirmación' : 'Aviso'}</h3>
+                        <p class="text-sm text-gray-500 mb-6">${message}</p>
+                        <div class="flex justify-end gap-3">
+                            <button id="modalCancel" class="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 text-sm font-medium">${isConfirm ? 'Cancelar' : 'Cerrar'}</button>
+                            ${isConfirm ? `<button id="modalConfirm" class="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 text-sm font-medium">Eliminar</button>` : ''}
+                        </div>
+                    </div>
+                `;
+                document.body.appendChild(modalBackdrop);
+                
+                const closeModal = () => modalBackdrop.remove(); 
+                document.getElementById('modalCancel').onclick = closeModal;
+                
+                if (isConfirm) {
+                    document.getElementById('modalConfirm').onclick = () => {
+                        onConfirm();
+                        closeModal();
+                    };
+                }
+                modalBackdrop.onclick = (e) => {
+                    if (e.target === modalBackdrop) closeModal();
+                };
+            }
+            
+            function setDefaultDate() {
+                const dateEl = document.getElementById('fecha');
+                const timeEl = document.getElementById('hora');
+                if(dateEl && timeEl) {
+                    const now = new Date();
+                    dateEl.valueAsDate = now;
+                    const timeString = now.toTimeString().slice(0, 5); // HH:MM
+                    timeEl.value = timeString;
+                }
+            }
+            
+            function clearFotoPreview() {
+                const fotoInput = document.getElementById('foto');
+                const fotoPreview = document.getElementById('foto-preview');
+                const fotoPreviewContainer = document.getElementById('foto-preview-container');
+                if(fotoInput && fotoPreview && fotoPreviewContainer) {
+                    fotoInput.value = null;
+                    fotoPreview.src = '';
+                    fotoPreviewContainer.style.display = 'none';
+                }
+            }
+
+            function resizeAndEncodeImage(file, maxSize = 800, quality = 0.8) {
+                return new Promise((resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.readAsDataURL(file);
+                    reader.onload = (event) => {
+                        const img = new Image();
+                        img.src = event.target.result;
+                        img.onload = () => {
+                            const canvas = document.createElement('canvas');
+                            let width = img.width;
+                            let height = img.height;
+                            if (width > height) {
+                                if (width > maxSize) {
+                                    height *= maxSize / width;
+                                    width = maxSize;
+                                }
+                            } else {
+                                if (height > maxSize) {
+                                    width *= maxSize / height;
+                                    height = maxSize;
+                                }
+                            }
+                            canvas.width = width;
+                            canvas.height = height;
+                            const ctx = canvas.getContext('2d');
+                            ctx.drawImage(img, 0, 0, width, height);
+                            const dataUrl = canvas.toDataURL('image/jpeg', quality);
+                            resolve(dataUrl);
+                        };
+                        img.onerror = (error) => reject(error);
+                    };
+                    reader.onerror = (error) => reject(error);
+                });
+            }
+
+            // --- 7. Carga final de iconos ---
+            window.addEventListener('load', () => {
+                if(typeof lucide !== 'undefined') lucide.createIcons();
+            });
+
+        } catch (error) {
+            console.error("Error al inicializar Firebase. ¿Pegaste bien tu 'firebaseConfig'?", error);
+            // Mostrar un error amigable si la configuración de Firebase falla
+            const loginOverlay = document.getElementById('login-overlay');
+            if(loginOverlay) {
+                loginOverlay.innerHTML = `<div class="bg-white p-8 rounded-lg shadow-xl text-center fade-in w-full max-w-sm">
+                    <h2 class="text-2xl font-bold text-red-600 mb-4">Error de Configuración</h2>
+                    <p class="text-gray-600 mb-2">No se pudo conectar a Firebase.</p>
+                    <p class="text-gray-600 mb-4">Por favor, asegúrate de haber pegado correctamente el <b>firebaseConfig</b> en el archivo <b>index.html</b>.</p>
+                    <p class="text-sm text-gray-500 bg-gray-100 p-2 rounded"><b>Error:</b> ${error.message}</p>
+                </div>`;
+                loginOverlay.style.display = 'flex';
+            }
+        }
+    </script>
+</head>
+
+<body class="text-slate-800 h-screen flex flex-col overflow-hidden">
+
+    <!-- Overlay de Login (ACTUALIZADO) -->
+    <div id="login-overlay" class="fixed inset-0 bg-gray-100 z-50 flex justify-center items-center p-4">
+        <div class="bg-white p-8 rounded-lg shadow-xl text-center fade-in w-full max-w-sm">
+            <div class="flex justify-center items-center gap-3 mb-6">
+                <div class="bg-blue-600 p-3 rounded-lg text-white">
+                    <i data-lucide="shield-alert" class="w-8 h-8"></i>
+                </div>
+                <h1 class="text-2xl font-bold text-gray-900">Portal de Servicios</h1>
+            </div>
+            
+            <!-- Formulario de Login (Visible por defecto) -->
+            <form id="loginForm" class="space-y-4">
+                <p class="text-gray-600">Por favor, inicia sesión para continuar.</p>
+                <div>
+                    <input type="email" id="loginEmail" placeholder="Correo electrónico" required class="w-full p-2 bg-gray-50 border border-gray-300 rounded-lg text-sm focus:ring-blue-500 focus:border-blue-500">
+                </div>
+                <div>
+                    <input type="password" id="loginPassword" placeholder="Contraseña" required class="w-full p-2 bg-gray-50 border border-gray-300 rounded-lg text-sm focus:ring-blue-500 focus:border-blue-500">
+                </div>
+                <button type="submit" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-medium py-2.5 px-6 rounded-lg transition-colors">
+                    Iniciar Sesión
+                </button>
+            </form>
+
+            <!-- Formulario de Registro (Oculto por defecto) -->
+            <form id="registerForm" class="space-y-4" style="display: none;">
+                <p class="text-gray-600">Crea una nueva cuenta.</p>
+                <div>
+                    <input type="text" id="registerName" placeholder="Nombre Completo" required class="w-full p-2 bg-gray-50 border border-gray-300 rounded-lg text-sm focus:ring-blue-500 focus:border-blue-500">
+                </div>
+                <div>
+                    <input type="email" id="registerEmail" placeholder="Correo electrónico" required class="w-full p-2 bg-gray-50 border border-gray-300 rounded-lg text-sm focus:ring-blue-500 focus:border-blue-500">
+                </div>
+                <div>
+                    <input type="password" id="registerPassword" placeholder="Contraseña (mín. 6 caracteres)" required class="w-full p-2 bg-gray-50 border border-gray-300 rounded-lg text-sm focus:ring-blue-500 focus:border-blue-500">
+                </div>
+                <!-- NUEVO: Selector de Rol -->
+                <div>
+                    <select id="registerRol" required class="w-full p-2.5 bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block transition-colors">
+                        <option value="" disabled selected>Selecciona un rol...</option>
+                        <option value="administrativos">Administrativo</option>
+                        <option value="incidencias">Incidencias</option>
+                        <option value="administrador">Administrador</option>
+                    </select>
+                </div>
+                <button type="submit" class="w-full bg-green-600 hover:bg-green-700 text-white font-medium py-2.5 px-6 rounded-lg transition-colors">
+                    Registrarme
+                </button>
+            </form>
+            
+            <!-- Divisor "O" -->
+            <div class="flex items-center my-4">
+                <div class="flex-grow border-t border-gray-300"></div>
+                <span class="flex-shrink mx-4 text-gray-400 text-sm">O</span>
+                <div class="flex-grow border-t border-gray-300"></div>
+            </div>
+
+            <!-- Login con Google -->
+            <button id="googleLoginButton" class="w-full bg-white border border-gray-300 hover:bg-gray-50 text-gray-700 font-medium py-2.5 px-6 rounded-lg flex items-center justify-center gap-3 transition-colors">
+                <svg class="w-5 h-5" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><path fill="#FFC107" d="M43.611 20.083H42V20H24v8h11.303c-1.649 4.657-6.08 8-11.303 8c-6.627 0-12-5.373-12-12s5.373-12 12-12c3.059 0 5.842 1.154 7.961 3.039l5.657-5.657C34.046 6.053 29.268 4 24 4C12.955 4 4 12.955 4 24s8.955 20 20 20s20-8.955 20-20c0-1.341-.138-2.65-.389-3.917z"/><path fill="#FF3D00" d="M6.306 14.691c-1.207 1.833-1.99 3.911-1.99 6.113c0 2.202.783 4.28 1.99 6.113l6.172-4.82c-.179-.533-.282-1.104-.282-1.693c0-.589.103-1.16.282-1.693L6.306 14.691z"/><path fill="#4CAF50" d="M24 44c5.166 0 9.86-1.977 13.409-5.192l-6.19-4.824c-1.833 1.207-4.012 1.92-6.301 1.92c-4.657 0-8.58-3.03-9.96-7.094l-6.233 4.849C8.068 39.027 15.356 44 24 44z"/><path fill="#1976D2" d="M43.611 20.083H42V20H24v8h11.303c-.792 2.23-2.231 4.16-4.082 5.571l6.172 4.82c3.433-3.17 5.57-7.79 5.57-13.391c0-1.341-.138-2.65-.389-3.917z"/></svg>
+                Iniciar Sesión con Google
+            </button>
+            
+            <!-- Mensaje de Error -->
+            <p id="auth-error" class="text-red-600 text-sm mt-4"></p>
+
+            <!-- Links para Toggolear -->
+            <p class="text-sm text-gray-600 mt-6">
+                <span id="loginToggle">¿No tienes cuenta? 
+                    <button id="showRegister" class="text-blue-600 hover:underline font-medium">Regístrate</button>
+                </span>
+                <span id="registerToggle" style="display: none;">¿Ya tienes cuenta? 
+                    <button id="showLogin" class="text-blue-600 hover:underline font-medium">Inicia Sesión</button>
+                </span>
+            </p>
+        </div>
+    </div>
+
+    <!-- Dashboard de Selección de Rol -->
+    <div id="role-dashboard-overlay" class="fixed inset-0 bg-gray-100 z-40 flex flex-col justify-center items-center p-4" style="display: none;">
+        <div class="w-full max-w-3xl mx-auto">
+            <div class="text-center mb-8">
+                <h1 class="text-3xl font-bold text-gray-900">Bienvenido, <span id="dashboard-username">Usuario</span></h1>
+                <p class="text-lg text-gray-600 mt-2">Por favor, selecciona el portal al que deseas ingresar.</p>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+                <!-- Tarjeta 1: Administrador -->
+                <div id="admin-card" class="bg-blue-600 text-white p-8 rounded-lg shadow-xl flex flex-col items-center justify-center text-center transition-all transform hover:scale-105 cursor-pointer fade-in">
+                    <i data-lucide="user-cog" class="w-16 h-16 mb-4"></i>
+                    <h2 class="text-2xl font-semibold">Administrador</h2>
+                    <p class="text-sm text-blue-100 mt-1">Gestión de Usuarios y Roles</p>
+                </div>
+
+                <!-- Tarjeta 2: Incidencias -->
+                <div id="incidencias-card" class="bg-teal-600 text-white p-8 rounded-lg shadow-xl flex flex-col items-center justify-center text-center transition-all transform hover:scale-105 cursor-pointer fade-in">
+                    <i data-lucide="shield-alert" class="w-16 h-16 mb-4"></i>
+                    <h2 class="text-2xl font-semibold">Incidencias</h2>
+                    <p class="text-sm text-teal-100 mt-1">Reporte Diario Operativo</g>
+                </div>
+
+                <!-- Tarjeta 3: Mesa de Ayuda -->
+                <div id="administrativos-card" class="bg-purple-600 text-white p-8 rounded-lg shadow-xl flex flex-col items-center justify-center text-center transition-all transform hover:scale-105 cursor-pointer fade-in">
+                    <i data-lucide="hard-hat" class="w-16 h-16 mb-4"></i> 
+                    <h2 class="text-2xl font-semibold">Mesa de Ayuda</h2> 
+                    <p class="text-sm text-purple-100 mt-1">Reportar Problemas (TI)</p> 
+                </div>
+            </div>
+
+            <div class="text-center mt-12">
+                <button id="dashboardLogoutButton" class="text-gray-500 hover:text-red-600 font-medium transition-colors flex items-center gap-2 mx-auto">
+                    <i data-lucide="log-out" class="w-4 h-4"></i>
+                    Cerrar Sesión
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- App de Incidencias -->
+    <div id="main-app" class="h-screen flex flex-col overflow-hidden" style="display: none;">
+        
+        <header class="bg-white shadow-sm border-b border-gray-200 z-10 flex-none">
+            <div class="max-w-7xl mx-auto px-4 py-4 flex justify-between items-center">
+                <div class="flex items-center gap-3">
+                    <div class="bg-blue-600 p-2 rounded-lg text-white">
+                        <i data-lucide="shield-alert" class="w-6 h-6"></i>
+                    </div>
+                    <div>
+                        <h1 class="text-xl font-bold text-gray-900 leading-none">Control de Incidencias</h1>
+                        <p class="text-xs text-gray-500 mt-1">Reporte Diario Operativo</p>
+                    </div>
+                </div>
+                <div class="flex items-center gap-4">
+                    <button id="backToDashboardButton" class="flex items-center gap-1 text-sm text-gray-500 hover:text-blue-600 transition-colors print-hide" title="Volver al panel de roles" style="display: none;">
+                        <i data-lucide="arrow-left-circle" class="w-4 h-4"></i>
+                        <span class="hidden sm:inline">Atrás</span>
+                    </button>
+                    <div class="text-sm text-gray-600 hidden sm:block" id="user-id-display">Conectando...</div>
+                    <button id="showChartsButton" style="display: none;" class="text-gray-400 hover:text-blue-500 transition-colors print-hide" title="Ver Gráficos">
+                        <i data-lucide="pie-chart" class="w-5 h-5"></i>
+                    </button>
+                    <button id="logoutButton" style="display: none;" class="text-gray-400 hover:text-red-500 transition-colors print-hide" title="Cerrar Sesión">
+                        <i data-lucide="log-out" class="w-5 h-5"></i>
+                    </button>
+                </div>
+            </div>
+        </header>
+
+        <!-- Pestañas Móviles (Solo visible en móvil) -->
+        <div class="md:hidden grid grid-cols-2 gap-px bg-gray-200 mobile-tabs print-hide">
+            <button data-target="incidentFormSection" class="mobile-tab-button bg-blue-600 text-white p-3 text-sm font-medium flex items-center justify-center gap-2">
+                <i data-lucide="plus-circle" class="w-4 h-4"></i> Nuevo Registro
+            </button>
+            <button data-target="incidentContentSection" class="mobile-tab-button bg-gray-200 text-gray-700 p-3 text-sm font-medium flex items-center justify-center gap-2">
+                <i data-lucide="clipboard-list" class="w-4 h-4"></i> Ver Bitácora
+            </button>
+        </div>
+        
+        <main class="flex-1 flex flex-col md:flex-row overflow-hidden max-w-7xl mx-auto w-full">
+            <!-- Panel Izquierdo: Formulario -->
+            <section id="incidentFormSection" class="tab-content active form-section w-full md:w-1/3 lg:w-1/4 bg-white border-r border-gray-200 flex flex-col overflow-y-auto h-full">
+                <div class="p-6">
+                    <h2 class="text-sm font-bold text-gray-500 uppercase tracking-wider mb-4 md:hidden">Nuevo Registro</h2>
+                    <form id="incidentForm" class="space-y-4">
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-1">Tipo de Evento</label>
+                            <select id="tipo" required class="w-full p-2.5 bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block transition-colors">
+                                <option value="" disabled selected>Seleccione...</option>
+                                <option value="Bueno">Bueno (Operativo)</option>
+                                <option value="Regular">Regular (Observación)</option>
+                                <option value="Malo" class="font-bold text-red-600">Malo (Crítico/Incidencia)</option>
+                            </select>
+                        </div>
+                        <div class="grid grid-cols-2 gap-2">
+                            <div>
+                                <label class="block text-sm font-medium text-gray-700 mb-1">Fecha</label>
+                                <input type="date" id="fecha" required class="w-full p-2 bg-gray-50 border border-gray-300 rounded-lg text-sm focus:ring-blue-500 focus:border-blue-500">
+                            </div>
+                            <div>
+                                <label class="block text-sm font-medium text-gray-700 mb-1">Hora</label>
+                                <input type="time" id="hora" required class="w-full p-2 bg-gray-50 border border-gray-300 rounded-lg text-sm focus:ring-blue-500 focus:border-blue-500">
+                            </div>
+                        </div>
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-1">Servicio / Puesto</label>
+                            <select id="servicio" required class="w-full p-2.5 bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block transition-colors">
+                                <option value="" disabled selected>Seleccione un área...</option>
+                                <option value="Archivos">Archivos</option>
+                                <option value="Archivos Especiales">Archivos Especiales</option>
+                                <option value="SEM">SEM</option>
+                                <option value="HIS">HIS</option>
+                                <option value="Admisión Emergencia">Admisión Emergencia</option>
+                                <option value="Admisión">Admisión</option>
+                                <option value="Call Center">Call Center</option>
+                                <option value="Soporte">Soporte</option>
+                                <option value="Comunicación">Comunicación</option>
+                                <option value="Data Center">Data Center</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-1">Descripción de Ocurrencia</label>
+                            <textarea id="descripcion" rows="3" placeholder="Detalles del evento..." required class="w-full p-2 bg-gray-50 border border-gray-300 rounded-lg text-sm focus:ring-blue-500 focus:border-blue-500"></textarea>
+                        </div>
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-1">Acción Tomada / Obs.</label>
+                            <textarea id="accion" rows="2" placeholder="¿Qué se hizo al respecto?" class="w-full p-2 bg-gray-50 border border-gray-300 rounded-lg text-sm focus:ring-blue-500 focus:border-blue-500"></textarea>
+                        </div>
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-1">Adjuntar Foto (Opcional)</label>
+                            <input type="file" id="foto" accept="image/*" class="w-full text-sm text-gray-900 border border-gray-300 rounded-lg cursor-pointer bg-gray-50 focus:outline-none file:mr-4 file:py-2 file:px-4 file:rounded-l-lg file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100">
+                            <div id="foto-preview-container" class="mt-2 relative w-32" style="display: none;">
+                                <img id="foto-preview" class="w-32 h-32 object-cover rounded-lg border border-gray-200">
+                                <button type="button" id="foto-clear" title="Quitar foto" class="absolute -top-2 -right-2 bg-red-500 text-white rounded-full p-1 shadow-md hover:bg-red-600">
+                                    <i data-lucide="x" class="w-4 h-4"></i>
+                                </button>
+                            </div>
+                        </div>
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-1">Registrado Por</label>
+                            <input type="text" id="registradoPor" readonly class="w-full p-2 bg-gray-100 border border-gray-300 rounded-lg text-sm text-gray-500 cursor-not-allowed">
+                        </div>
+                        <button type="submit" id="submitBtn" class="w-full text-white bg-blue-700 hover:bg-blue-800 focus:ring-4 focus:ring-blue-300 font-medium rounded-lg text-sm px-5 py-3 text-center transition-all flex justify-center items-center shadow-lg shadow-blue-500/30">
+                            <i data-lucide="save" class="w-4 h-4 mr-2"></i> Registrar Evento
+                        </button>
+                    </form>
+                </div>
+            </section>
+            
+            <!-- Panel Derecho: Lista de Incidencias -->
+            <section id="incidentContentSection" class="tab-content content-section flex-1 bg-gray-50 p-4 sm:p-6 overflow-y-auto h-full relative">
+                <div class="max-w-4xl mx-auto">
+                    <div class="flex justify-between items-center mb-6 flex-wrap gap-4">
+                        <div class="flex-1 min-w-fit">
+                            <h2 class="text-lg font-bold text-gray-800 print-title">Bitácora de Sucesos</h2>
+                        </div>
+                        <div class="flex items-center gap-4 flex-wrap print-hide">
+                            <div class="relative">
+                                <label for="searchBox" class="text-xs text-gray-500 font-medium absolute -top-4 left-1">Buscar:</label>
+                                <i data-lucide="search" class="w-4 h-4 absolute left-2 top-1/2 -translate-y-1/2 text-gray-400"></i>
+                                <input type="search" id="searchBox" placeholder="Buscar..." class="text-sm bg-white border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500 p-2 pl-8">
+                            </div>
+                        </div>
+                    </div>
+                    <div class="flex items-center gap-4 flex-wrap print-hide mb-6">
+                        <div class="flex items-center gap-2">
+                            <div>
+                                <label for="fechaDesde" class="text-xs text-gray-500 font-medium">Desde:</label>
+                                <input type="date" id="fechaDesde" class="text-sm bg-white border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500 p-1.5">
+                            </div>
+                            <div>
+                                <label for="fechaHasta" class="text-xs text-gray-500 font-medium">Hasta:</label>
+                                <input type="date" id="fechaHasta" class="text-sm bg-white border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500 p-1.5">
+                            </div>
+                        </div>
+                        <div>
+                            <label for="serviceFilter" class="text-xs text-gray-500 font-medium">Área:</label>
+                            <select id="serviceFilter" class="text-sm bg-white border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500 p-2">
+                                <option value="all">Todas las Áreas</option>
+                                <option value="Archivos">Archivos</option>
+                                <option value="Archivos Especiales">Archivos Especiales</option>
+                                <option value="SEM">SEM</option>
+                                <option value="HIS">HIS</option>
+                                <option value="Admisión Emergencia">Admisión Emergencia</option>
+                                <option value="Admisión">Admisión</option>
+                                <option value="Call Center">Call Center</option>
+                                <option value="Soporte">Soporte</option>
+                                <option value="Comunicación">Comunicación</option>
+                                <option value="Data Center">Data Center</option>
+                            </select>
+                        </div>
+                        <button id="printButton" class="flex items-center gap-2 text-sm text-blue-600 bg-blue-100 hover:bg-blue-200 px-4 py-2 rounded-lg font-medium transition-colors">
+                            <i data-lucide="printer" class="w-4 h-4"></i>
+                            Imprimir
+                        </button>
+                        <div class="text-xs text-gray-500 bg-white px-3 py-1 rounded border border-gray-200 shadow-sm print-legend-hide">
+                            <span class="inline-block w-2 h-2 rounded-full bg-red-500 mr-1"></span>Malo
+                            <span class="inline-block w-2 h-2 rounded-full bg-yellow-500 mx-1 ml-2"></span>Regular
+                            <span class="inline-block w-2 h-2 rounded-full bg-green-500 mx-1 ml-2"></span>Bueno
+                        </div>
+                    </div>
+                    <div id="loading" class="flex justify-center items-center py-20">
+                        <div class="animate-spin rounded-full h-10 w-10 border-b-2 border-blue-700"></div>
+                    </div>
+                <div id="incidentsContainer" class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <!-- Las tarjetas se inyectan aquí -->
+                </div>
+            </div>
+        </section>
+    </main>
+</div>
+
+<!-- App de Mesa de Ayuda -->
+<div id="helpdesk-app" class="h-screen flex flex-col overflow-hidden" style="display: none;">
+    
+    <header class="bg-white shadow-sm border-b border-gray-200 z-10 flex-none">
+        <div class="max-w-7xl mx-auto px-4 py-4 flex justify-between items-center">
+            <div class="flex items-center gap-3">
+                <div class="bg-purple-600 p-2 rounded-lg text-white">
+                    <i data-lucide="hard-hat" class="w-6 h-6"></i>
+                </div>
+                <div>
+                    <h1 class="text-xl font-bold text-gray-900 leading-none">Mesa de Ayuda (TI)</h1>
+                    <p class="text-xs text-gray-500 mt-1">Reporte y Solución de Problemas</p>
+                </div>
+            </div>
+            <div class="flex items-center gap-4">
+                <button id="helpdeskBackToDashboardButton" class="flex items-center gap-1 text-sm text-gray-500 hover:text-blue-600 transition-colors print-hide" title="Volver al panel de roles">
+                    <i data-lucide="arrow-left-circle" class="w-4 h-4"></i>
+                    <span class="hidden sm:inline">Atrás</span>
+                </button>
+                <div class="text-sm text-gray-600 hidden sm:block" id="helpdesk-user-display"></div>
+            </div>
+        </div>
+    </header>
+
+    <!-- Pestañas Móviles (Helpdesk) -->
+    <div class="md:hidden grid grid-cols-2 gap-px bg-gray-200 mobile-tabs print-hide">
+        <button data-target="helpdeskFormSection" class="mobile-tab-button bg-blue-600 text-white p-3 text-sm font-medium flex items-center justify-center gap-2">
+            <i data-lucide="plus-circle" class="w-4 h-4"></i> Nuevo Ticket
+        </button>
+        <button data-target="helpdeskContentSection" class="mobile-tab-button bg-gray-200 text-gray-700 p-3 text-sm font-medium flex items-center justify-center gap-2">
+            <i data-lucide="clipboard-list" class="w-4 h-4"></i> Ver Tickets
+        </button>
+    </div>
+
+    <main class="flex-1 flex flex-col md:flex-row overflow-hidden max-w-7xl mx-auto w-full">
+        
+        <section id="helpdeskFormSection" class="tab-content active form-section w-full md:w-1/3 lg:w-1/4 bg-white border-r border-gray-200 flex flex-col overflow-y-auto h-full">
+            <div class="p-6">
+                <h2 class="text-sm font-bold text-gray-500 uppercase tracking-wider mb-4 md:hidden">Nuevo Ticket de Ayuda</h2>
+                
+                <form id="helpdeskForm" class="space-y-4">
+                    
+                    <div>
+                        <label class="block text-sm font-medium text-gray-700 mb-1">Área del Problema</label>
+                        <select id="problemArea" required class="w-full p-2.5 bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block transition-colors">
+                            <option value="" disabled selected>Seleccione...</option>
+                            <option value="Hardware (PC, Impresora)">Hardware (PC, Impresora)</option>
+                            <option value="Software (Sistema HIS)">Software (Sistema HIS)</option>
+                            <option value="Red / Internet">Red / Internet</option>
+                            <option value="Telefonía">Telefonía</option>
+                            <option value="Otro">Otro</option>
+                        </select>
+                    </div>
+
+                    <div>
+                        <label class="block text-sm font-medium text-gray-700 mb-1">Prioridad</label>
+                        <select id="problemPriority" required class="w-full p-2.5 bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block transition-colors">
+                            <option value="Baja">Baja</option>
+                            <option value="Media" selected>Media</option>
+                            <option value="Alta" class="font-bold text-red-600">Alta</option>
+                        </select>
+                    </div>
+
+                    <div>
+                        <label class="block text-sm font-medium text-gray-700 mb-1">Descripción del Problema</label>
+                        <textarea id="problemDescription" rows="5" placeholder="Sea lo más detallado posible..." required class="w-full p-2 bg-gray-50 border border-gray-300 rounded-lg text-sm focus:ring-blue-500 focus:border-blue-500"></textarea>
+                    </div>
+                    
+                    <button type="submit" id="helpdeskSubmitBtn" class="w-full text-white bg-purple-700 hover:bg-purple-800 focus:ring-4 focus:ring-purple-300 font-medium rounded-lg text-sm px-5 py-3 text-center transition-all flex justify-center items-center shadow-lg shadow-purple-500/30">
+                        <i data-lucide="send" class="w-4 h-4 mr-2"></i> Enviar Ticket
+                    </button>
+
+                </form>
+            </div>
+        </section>
+
+        <section id="helpdeskContentSection" class="tab-content content-section flex-1 bg-gray-50 p-4 sm:p-6 overflow-y-auto h-full relative">
+            <div class="max-w-4xl mx-auto">
+                <div class="flex justify-between items-center mb-6">
+                    <h2 class="text-lg font-bold text-gray-800">Bitácora de Tickets (TI)</h2>
+                    <select id="helpdeskUserFilter" class="text-sm bg-white border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500 p-2" style="display: none;">
+                        <option value="all">Ver Todos los Tickets</option>
+                        <option value="mine">Ver Mis Tickets</option>
+                    </select>
+                </div>
+
+                <div id="helpdeskLoading" class="flex justify-center items-center py-20" style="display: none;">
+                    <div class="animate-spin rounded-full h-10 w-10 border-b-2 border-purple-700"></div>
+                </div>
+
+                <div id="helpdeskTicketContainer" class="space-y-4">
+                    <!-- Los tickets se inyectan aquí -->
+                </div>
+            </div>
+        </section>
+
+    </main>
+</div>
+
+
+<!-- Modal de Edición (Oculto) -->
+<div id="editModal" class="fixed inset-0 bg-gray-900 bg-opacity-50 z-40 flex justify-center items-center p-4 print-hide" style="display: none;">
+    <div class="bg-white rounded-lg shadow-xl p-6 w-full max-w-lg fade-in">
+        <div class="flex justify-between items-center mb-4">
+            <h3 class="text-lg font-medium text-gray-900">Editar Incidencia</h3>
+            <button id="editModalClose" class="text-gray-400 hover:text-gray-600">
+                <i data-lucide="x" class="w-5 h-5"></i>
+            </button>
+        </div>
+        <form id="editForm" class="space-y-4">
+            <input type="hidden" id="edit-id">
+            <div class="grid grid-cols-2 gap-4">
+                <div>
+                    <label class="block text-sm font-medium text-gray-700 mb-1">Fecha</label>
+                    <input type="date" id="edit-fecha" required class="w-full p-2 bg-gray-50 border border-gray-300 rounded-lg text-sm focus:ring-blue-500 focus:border-blue-500">
+                </div>
+                <div>
+                    <label class="block text-sm font-medium text-gray-700 mb-1">Hora</label>
+                    <input type="time" id="edit-hora" required class="w-full p-2 bg-gray-50 border border-gray-300 rounded-lg text-sm focus:ring-blue-500 focus:border-blue-500">
+                </div>
+            </div>
+            <div>
+                <label class="block text-sm font-medium text-gray-700 mb-1">Tipo de Evento</label>
+                <select id="edit-tipo" required class="w-full p-2.5 bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block transition-colors">
+                    <option value="Bueno">Bueno (Operativo)</option>
+                    <option value="Regular">Regular (Observación)</option>
+                    <option value="Malo" class="font-bold text-red-600">Malo (Crítico/Incidencia)</option>
+                </select>
+            </div>
+            <div>
+                <label class="block text-sm font-medium text-gray-700 mb-1">Servicio / Puesto</label>
+                <select id="edit-servicio" required class="w-full p-2.5 bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block transition-colors">
+                    <option value="Archivos">Archivos</option>
+                    <option value="Archivos Especiales">Archivos Especiales</option>
+                    <option value="SEM">SEM</option>
+                    <option value="HIS">HIS</option>
+                    <option value="Admisión Emergencia">Admisión Emergencia</option>
+                    <option value="Admisión">Admisión</option>
+                    <option value="Call Center">Call Center</option>
+                    <option value="Soporte">Soporte</option>
+                    <option value="Comunicación">Comunicación</option>
+                    <option value="Data Center">Data Center</option>
+                </select>
+            </div>
+            <div>
+                <label class="block text-sm font-medium text-gray-700 mb-1">Descripción de Ocurrencia</label>
+                <textarea id="edit-descripcion" rows="3" required class="w-full p-2 bg-gray-50 border border-gray-300 rounded-lg text-sm focus:ring-blue-500 focus:border-blue-500"></textarea>
+            </div>
+            <div>
+                <label class="block text-sm font-medium text-gray-700 mb-1">Acción Tomada / Obs.</label>
+                <textarea id="edit-accion" rows="2" class="w-full p-2 bg-gray-50 border border-gray-300 rounded-lg text-sm focus:ring-blue-500 focus:border-blue-500"></textarea>
+            </div>
+            <div>
+                <label class="block text-sm font-medium text-gray-700 mb-1">Registrado Por</label>
+                <input type="text" id="edit-registradoPor" readonly class="w-full p-2 bg-gray-100 border border-gray-300 rounded-lg text-sm text-gray-500 cursor-not-allowed">
+            </div>
+            <div>
+                <label class="block text-sm font-medium text-gray-700 mb-1">Foto Adjunta</label>
+                <div id="edit-foto-preview" class="text-sm text-gray-500">
+                    <!-- Vista previa de la foto se carga aquí -->
+                </div>
+            </div>
+            <div class="flex justify-end gap-3 mt-6">
+                <button type="button" onclick="document.getElementById('editModal').style.display = 'none'" class="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 text-sm font-medium">Cancelar</button>
+                <button type="submit" id="editSubmitBtn" class="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 text-sm font-medium">Guardar Cambios</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Modal de Admin (Oculto) -->
+<div id="adminModal" class="fixed inset-0 bg-gray-900 bg-opacity-50 z-40 flex justify-center items-center p-4 print-hide" style="display: none;">
+    <div class="bg-white rounded-lg shadow-xl p-6 w-full max-w-3xl fade-in">
+        <div class="flex justify-between items-center mb-4">
+            <h3 class="text-lg font-medium text-gray-900">Gestión de Usuarios</h3>
+            <button id="adminModalClose" class="text-gray-400 hover:text-gray-600">
+                <i data-lucide="x" class="w-5 h-5"></i>
+            </button>
+        </div>
+        <div class="max-h-[70vh] overflow-y-auto pr-2">
+            
+            <div id="adminLoading" class="flex justify-center items-center py-10" style="display: none;">
+                <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-700"></div>
+            </div>
+
+            <div id="adminUserList" class="text-sm">
+                <!-- La lista de usuarios se inyectará aquí -->
+            </div>
+            
+        </div>
+    </div>
+</div>
+
+<!-- Modal de Gráficos (Oculto) -->
+<div id="chartsModal" class="fixed inset-0 bg-gray-900 bg-opacity-50 z-40 flex justify-center items-center p-4 print-hide" style="display: none;">
+    <div class="bg-white rounded-lg shadow-xl p-6 w-full max-w-4xl fade-in">
+            <div class="flex justify-between items-center mb-4">
+                <h3 class="text-lg font-medium text-gray-900">Panel de Gráficos</h3>
+                <button id="chartsModalClose" class="text-gray-400 hover:text-gray-600">
+                    <i data-lucide="x" class="w-5 h-5"></i>
+                </button>
+            </div>
+            <div class="max-h-[70vh] overflow-y-auto pr-2 grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div>
+                    <canvas id="typeChart"></canvas>
+                </div>
+                <div>
+                    <canvas id="areaChart"></canvas>
+                </div>
+            </div>
+        </div>
+    </div>
+</body>
+</html>
